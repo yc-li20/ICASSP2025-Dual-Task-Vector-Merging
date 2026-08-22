@@ -1,146 +1,250 @@
-# ICASSP 2027 投稿执行手册（照做即可，无需思考）
+# 在 CSD3 上跑本课题（照做即可，无需思考）
 
-**课题**：Prune, Merge, and Detect: Adaptive Dual Task Vector Merging for AD Detection
-**硬截稿**：2026-09-16（UTC-12，约相当于北京时间 9-17 傍晚）。**留 2 天缓冲，目标 9-14 完成实验、9-15 定稿。**
-**你需要**：一台带 GPU（≥24G 显存最好，如 A100/A6000/3090/4090）、能联网访问 HuggingFace 的机器。
+针对 CSD3 / Wilkes3(A100)。账户：调试 `MASCOLO-SL3-GPU`，正式 `MASCOLO-SL2-GPU`。
+核心规律（来自你的 GPU 指南）：**登录节点(login-q-*)有网没 GPU，用来装环境+下模型；GPU 节点(gpu-q-*)有 A100 没外网，用来跑训练。**
 
-> 用法：从上往下，一条命令一条命令地执行。每一步都有【做什么】【命令】【看到什么算成功】。
-> 所有脚本都在同目录 `scripts/` 下。遇到报错先看该步"成功标志"，不对就停下把报错发我。
-
----
-
-## 阶段 A：准备（第 1 天）
-
-### A1. 放置文件
-把本文件夹（含 `scripts/`）整个拷到 GPU 机器上，进入该目录：
-```bash
-cd icassp_kit
-```
-
-### A2. 装环境（一次性）
-```bash
-bash scripts/00_setup.sh
-```
-**成功标志**：最后打印 `OK: wavlm-large 可访问, 层数 = 24  hidden = 1024`。
-以后每次新开终端，先运行：`source .venv/bin/activate`
-
-### A3. 申请数据（今天就发，别等）
-- **IEMOCAP**（英文情感源，正式版要用）：去 USC SAIL 官网填学术申请表，用你剑桥邮箱发。批下来通常几天。
-- **ADReSS**（AD 主任务）：InterSpeech 2020 ADReSS Challenge 数据，DementiaBank 注册后可取（学术用途）。同样今天申请。
-- **RAVDESS**（免申请，先拿来跑通流程）：直接从 Zenodo 下载 `Audio_Speech_Actors_01-24.zip`，解压到 `/data/RAVDESS`。
-
-> 数据没到齐也能推进：先用 RAVDESS 情感 + 等 ADReSS。ADReSS 是主任务，必须拿到；实在卡住立刻告诉我，走备选（ADReSSo 等）。
+> 三种"在哪跑"的标记：
+> 【登录】= 在登录节点直接敲；【sbatch】= 提交作业到 GPU 节点；【sintr】= 交互式进 GPU 节点手动跑。
 
 ---
 
-## 阶段 B：造情感源 + 提取 task vectors（第 2–4 天）
+## 0. 一次性准备
 
-### B1. 先用 RAVDESS 跑通（IEMOCAP 到之前的占位）
+### 0.1【登录】放代码 + 设路径
 ```bash
-python scripts/01_prep_data.py --dataset ravdess --audio_dir /data/RAVDESS --out data/emotion_ravdess.csv
-python scripts/02_train_emotion.py --csv data/emotion_ravdess.csv --base microsoft/wavlm-large --out ckpt/emo_wavlm --epochs 10
+mkdir -p ~/rds/hpc-work/vector_merging
+cd ~/rds/hpc-work/vector_merging
+# 把本 kit 的 scripts/ 和 csd3/ 两个目录拷进来（scp 或 git）
 ```
-**成功标志**：训练跑完，打印"最佳验证"里有 acc/uar，`ckpt/emo_wavlm` 目录里有 `model.safetensors`。
+先看一眼 `csd3/env.sh`，确认里面 `PROJ`、数据路径、账户对（默认已按你的情况填好）。以后每次开工：
+```bash
+cd ~/rds/hpc-work/vector_merging
+source csd3/env.sh
+```
 
-### B2. IEMOCAP 到货后，换成正式情感源（覆盖上面）
+### 0.2【登录】建环境、装依赖（有网，在登录节点，逐条复制粘贴）
 ```bash
-python scripts/01_prep_data.py --dataset iemocap --audio_dir /data/IEMOCAP_full_release --out data/emotion_iemocap.csv
-python scripts/02_train_emotion.py --csv data/emotion_iemocap.csv --base microsoft/wavlm-large --out ckpt/emo_wavlm --epochs 12
-```
-**成功标志**：IEMOCAP 4 类验证 UAR 大致在 0.60–0.70 区间（低于 0.55 发我看）。
+source csd3/env.sh          # 载入路径/环境名等变量
+source ~/.bashrc 2>/dev/null || true
 
-### B3. 提取 task vectors（情感 + ASR），并自动校验主干
-```bash
-python scripts/03_extract_task_vectors.py \
-  --base microsoft/wavlm-large \
-  --emo ckpt/emo_wavlm \
-  --asr patrickvonplaten/wavlm-libri-clean-100h-large \
-  --out ckpt/task_vectors.pt
+# 建 conda 环境（Python 3.10）
+conda create -y -n "$CONDA_ENV" python=3.10
+conda activate "$CONDA_ENV"
+
+# 系统依赖 ffmpeg 用 conda
+conda install -y -c conda-forge ffmpeg
+
+# GPU 版 torch：CUDA 12.1（A100 可用）
+pip install torch torchvision torchaudio --index-url https://download.pytorch.org/whl/cu121
+
+# 其余 Python 库
+pip install "transformers>=4.44" "peft>=0.11" datasets soundfile librosa \
+            scikit-learn pandas numpy matplotlib seaborn tqdm accelerate
 ```
-**成功标志**：打印里 Emotion 和 ASR 都是 `✅ task vector 有效`。
-若出现 `❌`：停下发我（说明该源主干没动，需换 checkpoint）。
+**成功标志**：每条无报错跑完（warning 无所谓）。这里 `cuda.is_available()` 是 False 正常——登录节点没 GPU。
+
+### 0.3【登录】预下载模型到缓存（关键！计算节点没网，必须先在登录节点下好）
+```bash
+source csd3/env.sh && conda activate "$CONDA_ENV"
+python - <<'PY'
+import os
+from transformers import AutoModel, AutoFeatureExtractor, AutoModelForCTC
+for name, kind in [("microsoft/wavlm-large","base"),
+                   ("patrickvonplaten/wavlm-libri-clean-100h-large","ctc")]:
+    print("下载", name)
+    AutoFeatureExtractor.from_pretrained(name)
+    (AutoModelForCTC if kind=="ctc" else AutoModel).from_pretrained(name)
+print("全部模型已缓存到", os.environ.get("HF_HOME"))
+PY
+```
+**成功标志**：打印"全部模型已缓存到 …/hf_cache"。（情感源是你自己在集群训的，不用下。）
+
+### 0.4 放数据（你已有 IEMOCAP + ADReSS，不需要 RAVDESS）
+把数据放好，并让 `csd3/env.sh` 里的路径指向它们：
+- **IEMOCAP**：那堆扁平 wav（5531 个）+ 标签文件 `emo_name_trans.txt` 放同一文件夹。
+  - `IEMOCAP_DIR` = wav 文件夹；`IEMOCAP_LABEL` = 该文件夹里的 `emo_name_trans.txt`。
+- **ADReSS**：官方原版，`ADRESS_DIR` 指向**含 train/ 和 test/ 的那层**。脚本默认用
+  `Normalised_audio-chunks/{cc,cd}`（一人多段）。
 
 ---
 
-## 阶段 C：AD 主任务 + 全部实验（第 5–9 天）
-
-### C1. 处理 ADReSS 数据
+## 1.【sbatch】造情感源（IEMOCAP）
 ```bash
-python scripts/01_prep_data.py --dataset adress --audio_dir /data/ADReSS-IS2020-data --out data/adress.csv
+sbatch csd3/sub_emotion.sh iemocap
+squeue -u $USER              # 看排队/运行状态
+tail -f logs/emo_src_*.out   # 看日志
 ```
-**成功标志**：打印 `train ... test ...` 的条数（ADReSS train 108、test 48 左右）。
+它会先整理数据（读 `emo_name_trans.txt`，映射 4 类 ang/hap/neu/sad，按说话人分 fold），再全参微调。
+**成功标志**：数据整理打印标签分布（ang/hap/neu/sad 各多少条 + 10 个说话人）；训练结束验证 UAR 约 0.60–0.70。低于 0.55 发我。
 
-### C2. 先单跑 proposal，确认能收敛
+---
+
+## 2.【sbatch】提取 task vectors + 校验
 ```bash
-python scripts/05_train_ad.py --csv data/adress.csv --base microsoft/wavlm-large \
+sbatch csd3/sub_extract.sh
+tail -f logs/extract_tv_*.out
+```
+**成功标志**：日志里 Emotion 和 ASR 都是 `✅ task vector 有效`。出现 `❌` 就停下发我。
+
+---
+
+## 3. AD 主任务
+
+### 3.1【登录】整理 ADReSS 数据（默认用 chunks，CPU 任务，登录节点即可）
+```bash
+source csd3/env.sh && conda activate $CONDA_ENV
+python scripts/01_prep_data.py --dataset adress --audio_dir "$ADRESS_DIR" --out "$DATA_ROOT/adress.csv"
+# 想改回整段（不推荐）：加 --source full
+```
+**成功标志**：打印类似 `train 数千段/约108人, test 数千段/约48人 (source=chunks)`。
+说明：chunks 是一人多段的短片段；训练按说话人分 fold、评测按说话人聚合（同一人多段概率取平均），
+都由脚本自动处理——防泄漏、可比。
+
+### 3.2【sintr】先手动单跑 proposal，确认收敛
+```bash
+sintr -t 1:0:0 -N1 -n1 -p ampere -A MASCOLO-SL3-GPU --gres=gpu:1 --qos=INTR
+# 进去后(提示符变 gpu-q-x)：
+source csd3/env.sh && conda activate $CONDA_ENV && export HF_HUB_OFFLINE=1
+python scripts/05_train_ad.py --csv "$DATA_ROOT/adress.csv" --base microsoft/wavlm-large \
   --task_vectors ckpt/task_vectors.pt --use_emo --use_asr --lora_r 8 \
   --prune "0,2,4,6,8,10,12,14,16,18,20,22" --learn_lambda --seed 0 --out runs/proposal_s0
+exit    # 测完退出交互节点，别占着
 ```
-**成功标志**：逐 epoch 打印 acc/f1/uar/auc，test acc 随训练上升（ADReSS 上到 0.75+ 就正常）。
-> 若显存不够：把 `--bs` 调到 2，脚本里可加梯度累积；或把 `max_length` 减小（改 05 脚本里 15→10 秒）。
+**成功标志**：逐 epoch 打印 `[spk] acc=... (chunk acc=...)`，说话人级 acc 上升到 0.75+。
+（报告用的是说话人级指标；括号里的 chunk acc 只是参考。）显存不够就把 `--bs` 改 2。
 
-### C3. 一键跑完整个实验矩阵（3 种子）
+### 3.3【sbatch】作业数组跑完整个矩阵（8 实验 × 3 种子 = 24 个作业并行）
 ```bash
-bash scripts/06_run_all.sh
+bash csd3/gen_exp_list.sh          # 生成清单，确认它说"共 24 个作业"
+sbatch csd3/sub_ad_array.sh        # 调试队列(SL3)投满
+squeue -u $USER                    # 看 24 个作业状态
 ```
-这会跑：proposal / base_only / emo_only / asr_only / 纯merging / 不剪枝 / 不LoRA / 固定λ，各 3 个种子。
-**成功标志**：`runs/` 下每个实验都有 `*_s0 *_s1 *_s2` 三个目录，各含 `result.json`。
-> 这步最耗时（十几个训练 × 各十几分钟）。可以挂 `nohup bash scripts/06_run_all.sh > run.log 2>&1 &` 后台跑，`tail -f run.log` 看进度。
-
-### C4.（可选加分）中文 NCMMSC
-时间够就做：把 base 换成你的中文 wav2vec2-XLSR，情感向量复用英文（跨语言），重复 B3+C 流程。时间不够就留给 TASLP。
+最终要稳定不被抢占，改用 SL2：
+```bash
+sbatch --account=MASCOLO-SL2-GPU csd3/sub_ad_array.sh
+```
+**成功标志**：`runs/` 下每个实验都有 `_s0 _s1 _s2` 三份，各含 `result.json`。
 
 ---
 
-## 阶段 D：出图出表（第 10 天）
-
+## 4.【登录】出表出图
 ```bash
+source csd3/env.sh && conda activate $CONDA_ENV
 python scripts/07_collect_and_plot.py
 ```
-**产出**：
-- `results_summary.csv`：主结果表（每个实验 acc/f1/uar/auc 的 均值±标准差）——直接做成论文 Table。
-- `fig_lambda.pdf`：λ(l) 分层曲线——论文招牌图（可解释性）。
-
-看结果时确认三件事（这就是论文的三个卖点）：
-1. **proposal > base_only、> emo_only、> asr_only** → 双向量有用。
+产出 `results_summary.csv`（主结果表，每个实验 acc/f1/uar/auc 的均值±标准差，直接做论文 Table）
+和 `fig_lambda.pdf`（λ(l) 分层曲线，论文招牌图）。
+核对三条卖点（这就是论文的三个卖点，某条不成立就发我调剪枝比例/λ正则/LoRA 秩）：
+1. **proposal > base_only / emo_only / asr_only** → 双向量有用。
 2. **proposal > fixed_lambda** → 自适应 λ 比人为设定好。
 3. **proposal ≥ proposal_noprune 但可训练参数更少** → 剪枝省参且不掉点。
-若某条不成立，发我，我们调（剪枝比例/λ正则/LoRA秩）。
 
 ---
 
-## 阶段 E：写作与提交（第 11–14 天）
+## 5. 写作与提交（第 11–14 天）
 
-### E1. 拿 IEEE 模板
-ICASSP 用 IEEE 会议双栏模板，**正文 4 页 + 参考文献不限（第 5 页起）**。Overleaf 搜 "IEEE Conference Template" 或用官方 CFP 给的模板。
+### 5.1 拿 IEEE 模板
+ICASSP 用 IEEE 会议双栏模板，**正文 4 页 + 参考文献不限（第 5 页起）**。Overleaf 搜 "IEEE Conference Template" 或用官方 CFP 的模板。
 
-### E2. 按这个骨架写（内容我可帮你扩写成初稿）
-1. **Abstract**：小数据 AD 检测 + 微调有灾难性遗忘 → 提出自适应双 task vector merging + 剪枝 + LoRA → 更好/更省/可解释。
+### 5.2 论文骨架（内容我可帮你扩写成初稿）
+1. **Abstract**：小数据 AD 检测 + 微调有灾难性遗忘 → 自适应双 task vector merging + 剪枝 + LoRA → 更好/更省/可解释。
 2. **Introduction**：AD 语音检测背景、apathy/dysprosody 与情感/语义的关联、微调痛点、贡献三点。
 3. **Method**：合并公式 `W=W0+λ_Emo·ΔW_Emo+λ_ASR·ΔW_ASR`、可学习 λ、剪枝、LoRA、冻结底座避免灾难性遗忘。
-4. **Experiments**：数据(ADReSS)、setup、主表(results_summary.csv)、消融、λ 曲线图。
+4. **Experiments**：数据(ADReSS)、setup、主表、消融、λ 曲线图。
 5. **Conclusion**。
 
-### E3. 提交
-- 在 ICASSP 2027 提交系统（CMT/官网入口）建投稿，选合适 track（Speech Processing / ML for signal processing 下的 health 相关）。
-- 上传 PDF，检查匿名、页数、格式；填作者信息。
-- **9-15 前提交完**，别卡最后一天。
+### 5.3 提交
+- 在 ICASSP 2027 提交系统建投稿，选合适 track（Speech Processing / ML for signal processing 下 health 相关）。
+- 上传 PDF，检查匿名、页数(4+参考)、格式；填作者信息。
+- **9-15 前提交完，别卡最后一天**（硬截稿 2026-09-16 UTC-12）。
 
 ---
+
+## 时间线（约 4 周，对齐 9/16 截稿）
+- **W1**：申请/放好数据；建环境+预下载模型；训 IEMOCAP 情感源；提取并校验 task vector。
+- **W2**：ADReSS 数据整理；单跑 proposal 确认收敛；跑主结果 + 单双向量。
+- **W3**：跑完整个消融矩阵(作业数组)；多种子；出主表 + λ 曲线。
+- **W4**：套 IEEE 模板写作、补图、内审，留 1–2 天 buffer 提交。
+- **风险缓冲**：若某源出问题，保底路径＝英文 ADReSS + 双向量 + 自适应 λ + LoRA；中文/复杂消融降级为加分项或留 TASLP。
 
 ## 记住的默认值（不确定时照抄）
 - base：`microsoft/wavlm-large`
 - 情感源：`ckpt/emo_wavlm`（自训，IEMOCAP）
 - ASR 源：`patrickvonplaten/wavlm-libri-clean-100h-large`
-- 剪枝：保留偶数层 `0,2,...,22`（24→12 层）
-- LoRA 秩：8；λ：学习；种子：0,1,2
+- 剪枝：保留偶数层 `0,2,...,22`（24→12 层）；LoRA 秩：8；λ：学习；种子：0,1,2
+- ADReSS：chunks + 说话人级聚合；账户：调试 SL3 / 正式 SL2
+
+## 只做 ICASSP 该做的，其余留 TASLP
+- **ICASSP 做**：英文 ADReSS 全套 + λ 曲线 + 三组核心消融（λ/LoRA/剪枝）。
+- **留给 TASLP**：中文全量、双底座(WavLM+XLSR)、全比例剪枝系统消融、跨语言深挖、与 TIES/DARE 等 merging 对比、层-手工特征关联 + 临床相关分析、机理分析。
+- 详见同文件夹《研究计划_ICASSP27_TASLP.md》。
+
+---
+
+## 常用 SLURM 速查
+```bash
+squeue -u $USER              # 我的作业
+scancel <jobid>             # 取消作业
+sacct -j <jobid> --format=JobID,State,Elapsed,MaxRSS   # 作业资源用量
+mybalance                   # 剩余 GPU 额度
+tail -f logs/<名字>_*.out    # 实时看日志
+```
 
 ## 卡住就停，把这些发我
-- 任何一步的"成功标志"没出现
-- task vector 校验出现 ❌
-- proposal 不收敛 / 显存爆 / 结果不符合 D 的三条
+- 任何"成功标志"没出现 / task vector 出现 ❌ / proposal 不收敛 / 显存爆
+- 作业一直 PENDING（可能是 SL3 被抢占排队，可换 SL2）
+- `module load rhel8/default-amp` 报错（你们集群的 ampere base module 名可能不同，把 `module avail` 结果发我）
 
-## ICASSP 只做这些，其余留 TASLP
-**ICASSP 做**：英文 ADReSS 全套 + λ曲线 + 三组核心消融（λ/LoRA/剪枝）。
-**留给 TASLP**：中文全量、双底座(WavLM+XLSR)、全比例剪枝系统消融、跨语言深挖、与 TIES/DARE 等 merging 方法对比、层-手工特征关联全套 + 临床相关分析、机理分析。
-（详见同文件夹《研究计划_ICASSP27_TASLP.md》）
+## 只做 ICASSP 该做的，其余留 TASLP
+详见《研究计划_ICASSP27_TASLP.md》。ICASSP：英文 ADReSS 全套 + λ 曲线 + 三组核心消融。
+
+---
+
+# 附录：CSD3 常识速查（整合自 GPU cluster 指南）
+
+## A. 登录 CSD3
+- 本地终端**一律用别名**连，不要手打完整地址（手打地址不走连接复用，每次都要 MFA）：
+  ```bash
+  ssh csd3
+  ```
+- 别名在 `~/.ssh/config` 里配好（含连接复用，一段时间内少输 MFA）：
+  ```
+  Host csd3
+      HostName login-q-2.hpc.cam.ac.uk
+      User yl809
+      ControlMaster auto
+      ControlPath ~/.ssh/control-%C
+      ControlPersist 4h
+  ```
+- **MFA(TOTP)不可能完全不输**：复用只是"一段时间内免输"。隔几小时、电脑睡过、换过网络后，重新输一次码是正常的，不是出错。
+
+## B. 登录节点 vs GPU 节点（最容易踩的坑）
+- **登录节点 `login-q-*`**：有网、**没 GPU**。用来装环境、下模型、传数据、写代码、提交作业。
+  - 在这里 `python -c "import torch; print(torch.cuda.is_available())"` **一定是 False，这是正常的**，别被吓到。
+- **GPU 节点 `gpu-q-*`**：有 A100(`ampere` 分区)、**没外网**。只有它才 `cuda.is_available() == True`。
+  - 作业里必须 `export HF_HUB_OFFLINE=1` 读预下载的缓存（因为没外网）。
+
+## C. 申请交互式 GPU（调试用）
+```bash
+sintr -t 1:0:0 -N1 -n1 -p ampere -A MASCOLO-SL3-GPU --gres=gpu:1 --qos=INTR
+# 进去后(提示符变 gpu-q-x)再激活环境测：
+conda activate env_vecmerge
+python -c "import torch; print(torch.__version__, torch.cuda.is_available())"   # 这时才应是 True
+exit    # 用完退出，别占着 GPU
+```
+（`-t 1:0:0` = 1 小时；正式不被抢占用 `MASCOLO-SL2-GPU`。）
+
+## D. 装依赖：conda 与 pip 的分工
+一句话原则：**系统级依赖(ffmpeg、cuda 工具链)用 conda；Python 库(尤其新的/AI 类)用 pip。**
+- `ffmpeg` 用 `conda install -c conda-forge ffmpeg`（不是 Python 包，conda 装最省心）。
+- `torch` 用 pip + 指定 CUDA：`pip install torch torchvision torchaudio --index-url https://download.pytorch.org/whl/cu121`
+  - 加 `--index-url .../cu121` 是把"装 CUDA 12.1 版"钉死、更可靠（不加有时也能装到 GPU 版，但靠 PyPI 默认值的运气）。A100 上 CUDA 12.1 可用。
+- 顺序：先 `conda activate` 到项目环境（别装进 base）→ 先 conda 装 ffmpeg → 再 pip 装 torch → 再 pip 装其余。
+- 装完**在 GPU 节点**验证：`python -c "import torch; print(torch.cuda.is_available())"` 要 True。
+- （以上 00_setup_csd3.sh 已按此写好，手动装时照这个原则即可。）
+
+## E. 一句话记牢
+- 连：`ssh csd3`（别名，不手打地址）。
+- 装/下：在**登录节点**。
+- 跑：提交到 **GPU 节点**（sbatch / sintr）。
+- 登录节点 cuda 是 False = 正常；要 True 得进 GPU 节点。
