@@ -43,50 +43,70 @@ def prep_ravdess(audio_dir, out):
         rows.append((dst, lab, spk))
     write(rows, out, speaker_fold=True)
 
-# ---- IEMOCAP：从 EmoEvaluation 文本解析标签，4类 ang/hap(+exc)/neu/sad ----
-def prep_iemocap(audio_dir, out):
+# ---- IEMOCAP（扁平 wav 文件夹 + emo_name_trans.txt 标签文件）----
+# 标签文件每行 tab 分隔：<情感>\t<文件名.wav>\t<转写>   例：Ang<TAB>Ses05F_script03_2_F018.wav<TAB>...
+# 4 类：ang / hap(+exc) / neu / sad，其余情感丢弃（IEMOCAP 通用做法）。
+def prep_iemocap(audio_dir, out, label_txt=None):
+    if not label_txt:
+        raise SystemExit("IEMOCAP 需要 --label_txt 指向 emo_name_trans.txt")
     lab_map={"ang":"ang","hap":"hap","exc":"hap","neu":"neu","sad":"sad"}
-    rows=[]
-    for sess in range(1,6):
-        eval_dir=os.path.join(audio_dir,f"Session{sess}","dialog","EmoEvaluation")
-        wav_root=os.path.join(audio_dir,f"Session{sess}","sentences","wav")
-        for txt in glob.glob(os.path.join(eval_dir,"*.txt")):
-            for line in open(txt):
-                m=re.match(r"\[.*?\]\s+(\S+)\s+(\w+)\s+", line)
-                if not m: continue
-                utt, emo = m.group(1), m.group(2)
-                if emo not in lab_map: continue
-                wav=os.path.join(wav_root, utt.rsplit("_",1)[0], utt+".wav")
-                if not os.path.exists(wav): continue
-                dst=os.path.join("data/wav16k/iemocap", f"{utt}.wav")
-                resave_16k(wav,dst)
-                rows.append((dst, lab_map[emo], f"S{sess}"))  # speaker=Session 便于 LOSO
-    # IEMOCAP 惯例：Session 作 fold，做 5-fold speaker-independent
+    rows=[]; miss=0
+    for line in open(label_txt, encoding="utf-8", errors="ignore"):
+        parts=line.rstrip("\n").split("\t")
+        if len(parts)<2: continue
+        emo_raw, wavname = parts[0].strip(), parts[1].strip()
+        emo=emo_raw.lower()[:3]                     # "Ang"->"ang"
+        if emo not in lab_map: continue
+        src=os.path.join(audio_dir, wavname)
+        if not os.path.exists(src): miss+=1; continue
+        # 说话人：Session 号 + 该句说话人性别（最后一段的 F/M），如 Ses05F_..._F018 -> "5F"
+        base=os.path.splitext(wavname)[0]
+        sess=base[3:5].lstrip("0") or "0"          # "05" -> "5"
+        m=re.search(r"_([FM])\d+$", base)
+        gender=m.group(1) if m else "X"
+        spk=f"{sess}{gender}"                       # 10 个说话人：1F,1M,...,5F,5M
+        dst=os.path.join("data/wav16k/iemocap", wavname)
+        resave_16k(src,dst)
+        rows.append((dst, lab_map[emo], spk))
+    if miss: print(f"⚠️ 标签里有 {miss} 个文件在音频文件夹中找不到，已跳过")
+    if not rows:
+        raise SystemExit("没匹配到任何文件：检查 --audio_dir 是否是那堆 wav 所在文件夹")
+    # 按说话人做 5-fold，speaker-independent
     write(rows, out, speaker_fold=True, fold_by_speaker=True)
 
-# ---- ADReSS：train 下有 cc(control)/cd(dementia) 两个子目录 ----
-def prep_adress(audio_dir, out):
+# ---- ADReSS：官方 train/test，cc(control)/cd(dementia) 子目录 ----
+# 默认用 Normalised_audio-chunks（一人多段，短片段）；--source full 用整段。
+# 说话人 id：chunk 文件名第一个 '-' 前的 token（如 S001-7-4266-... -> S001）。
+def prep_adress(audio_dir, out, source="chunks"):
+    subroot = "Normalised_audio-chunks" if source=="chunks" else "Full_wave_enhanced_audio"
+    def speaker_of(fname):
+        base=os.path.basename(fname)
+        return base.split("-")[0] if source=="chunks" else base.split(".")[0]
     rows=[]
     for split,root in [("train",os.path.join(audio_dir,"train")),
                        ("test",os.path.join(audio_dir,"test"))]:
         for lab,sub in [("control","cc"),("ad","cd")]:
-            d=os.path.join(root,"Full_wave_enhanced_audio",sub)
-            if not os.path.isdir(d):
-                d=os.path.join(root,sub)
+            d=os.path.join(root,subroot,sub)
+            if not os.path.isdir(d): d=os.path.join(root,sub)
             for f in glob.glob(os.path.join(d,"*.wav")):
                 dst=os.path.join("data/wav16k/adress",split,os.path.basename(f))
                 resave_16k(f,dst)
-                rows.append((dst, lab, os.path.basename(f).split(".")[0], split))
-    # ADReSS 有官方 train/test；train 内部再做 5-fold
+                rows.append((dst, lab, speaker_of(f), split))
+    if not rows:
+        raise SystemExit(f"没匹配到文件：确认 {subroot}/cc,cd 结构和 --audio_dir")
+    # train 按说话人做 5-fold（同一人所有 chunk 同 fold，防泄漏）；test 用官方划分
+    tr_spks=sorted(set(r[2] for r in rows if r[3]=="train"))
+    import random; random.seed(42); random.shuffle(tr_spks)
+    spk2fold={s:i%5 for i,s in enumerate(tr_spks)}
     os.makedirs(os.path.dirname(out),exist_ok=True)
     with open(out,"w",newline="") as fo:
         w=csv.writer(fo); w.writerow(["path","label","speaker","split","fold"])
-        tr=[r for r in rows if r[3]=="train"]
-        import random; random.seed(42); random.shuffle(tr)
-        for i,r in enumerate(tr): w.writerow([r[0],r[1],r[2],"train",i%5])
-        for r in rows:
-            if r[3]=="test": w.writerow([r[0],r[1],r[2],"test",-1])
-    print(f"写出 {out}: train {sum(1 for r in rows if r[3]=='train')}, test {sum(1 for r in rows if r[3]=='test')}")
+        for p,l,s,sp in rows:
+            fold = spk2fold.get(s,0) if sp=="train" else -1
+            w.writerow([p,l,s,sp,fold])
+    ntr=sum(1 for r in rows if r[3]=="train"); nte=sum(1 for r in rows if r[3]=="test")
+    nspk_tr=len(tr_spks); nspk_te=len(set(r[2] for r in rows if r[3]=="test"))
+    print(f"写出 {out}: train {ntr} 段/{nspk_tr} 人, test {nte} 段/{nspk_te} 人 (source={source})")
 
 def write(rows, out, speaker_fold=False, fold_by_speaker=False):
     os.makedirs(os.path.dirname(out),exist_ok=True)
@@ -105,5 +125,13 @@ if __name__=="__main__":
     ap.add_argument("--dataset",required=True,choices=["ravdess","iemocap","adress"])
     ap.add_argument("--audio_dir",required=True)
     ap.add_argument("--out",required=True)
+    ap.add_argument("--label_txt",default=None,help="IEMOCAP 的 emo_name_trans.txt")
+    ap.add_argument("--source",default="chunks",choices=["chunks","full"],
+                    help="ADReSS 音频源：chunks(默认,一人多段) 或 full(整段)")
     a=ap.parse_args()
-    {"ravdess":prep_ravdess,"iemocap":prep_iemocap,"adress":prep_adress}[a.dataset](a.audio_dir,a.out)
+    if a.dataset=="iemocap":
+        prep_iemocap(a.audio_dir, a.out, a.label_txt)
+    elif a.dataset=="adress":
+        prep_adress(a.audio_dir, a.out, a.source)
+    else:
+        prep_ravdess(a.audio_dir,a.out)

@@ -20,14 +20,16 @@ source csd3/env.sh
 conda activate "$CONDA_ENV"
 export HF_HUB_OFFLINE=1   # 计算节点无网，读预下载的缓存
 
-DS=${1:-ravdess}
+DS=${1:-iemocap}
 if [ "$DS" = "iemocap" ]; then
-    AUDIO="$IEMOCAP_DIR"; CSV="$DATA_ROOT/emotion_iemocap.csv"; EP=12
+    python scripts/01_prep_data.py --dataset iemocap --audio_dir "$IEMOCAP_DIR" \
+           --label_txt "$IEMOCAP_LABEL" --out "$DATA_ROOT/emotion_iemocap.csv"
+    CSV="$DATA_ROOT/emotion_iemocap.csv"; EP=12
 else
-    AUDIO="$RAVDESS_DIR"; CSV="$DATA_ROOT/emotion_ravdess.csv"; EP=10
+    python scripts/01_prep_data.py --dataset ravdess --audio_dir "$RAVDESS_DIR" \
+           --out "$DATA_ROOT/emotion_ravdess.csv"
+    CSV="$DATA_ROOT/emotion_ravdess.csv"; EP=10
 fi
-
-python scripts/01_prep_data.py --dataset "$DS" --audio_dir "$AUDIO" --out "$CSV"
 python scripts/02_train_emotion.py --csv "$CSV" --base microsoft/wavlm-large \
        --out ckpt/emo_wavlm --epochs $EP
 echo "情感源已训好 -> ckpt/emo_wavlm"

@@ -80,6 +80,17 @@ def main():
     print(f"可训练参数: {trainable:,}")
 
     dl_tr=to_loader(tr,True); dl_te=to_loader(te,False)
+    te_spk=te.speaker.tolist()   # test 顺序不打乱，可与预测对齐
+    def spk_level(scores, labels, spks):
+        # 同一说话人的 chunk 概率取平均 -> 说话人级判定与指标
+        import collections
+        agg=collections.defaultdict(list); ylab={}
+        for sc,y,sp in zip(scores,labels,spks):
+            agg[sp].append(sc); ylab[sp]=y
+        spk=list(agg); ps=[np.mean(agg[s]) for s in spk]
+        yt=[ylab[s] for s in spk]; pd_=[int(p>=0.5) for p in ps]
+        return (accuracy_score(yt,pd_),f1_score(yt,pd_,average="macro"),
+                recall_score(yt,pd_,average="macro"),roc_auc_score(yt,ps))
     for ep in range(a.epochs):
         model.train()
         for b in dl_tr:
@@ -95,10 +106,12 @@ def main():
                 am=b.get("attention_mask"); am=am.to(dev) if am is not None else None
                 lo=model(iv,attention_mask=am)["logits"].softmax(-1).cpu().numpy()
                 P+=lo.argmax(1).tolist(); S+=lo[:,1].tolist(); Y+=b["labels"].tolist()
-        acc=accuracy_score(Y,P); f1=f1_score(Y,P,average="macro")
-        uar=recall_score(Y,P,average="macro"); auc=roc_auc_score(Y,S)
-        print(f"ep{ep}: acc={acc:.4f} f1={f1:.4f} uar={uar:.4f} auc={auc:.4f}")
-    res={"acc":acc,"f1":f1,"uar":uar,"auc":auc,"trainable":trainable,"seed":a.seed}
+        # chunk 级（仅参考）与说话人级（论文报告用）
+        c_acc=accuracy_score(Y,P)
+        acc,f1,uar,auc=spk_level(S,Y,te_spk)
+        print(f"ep{ep}: [spk] acc={acc:.4f} f1={f1:.4f} uar={uar:.4f} auc={auc:.4f}  (chunk acc={c_acc:.4f})")
+    res={"acc":acc,"f1":f1,"uar":uar,"auc":auc,"level":"speaker",
+         "trainable":trainable,"seed":a.seed}
     json.dump(res,open(os.path.join(a.out,"result.json"),"w"),indent=2)
     torch.save(lam.detach().cpu(),os.path.join(a.out,"lambda.pt"))  # 供画 λ 曲线
     print("结果:",res,"-> 已存",a.out)

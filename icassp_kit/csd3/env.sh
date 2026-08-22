@@ -18,7 +18,8 @@ export HF_HUB_ENABLE_HF_TRANSFER=0
 # --- 数据路径 ---
 export DATA_ROOT="$PROJ/data"
 export RAVDESS_DIR="$HOME/rds/hpc-work/datasets/RAVDESS"
-export IEMOCAP_DIR="$HOME/rds/hpc-work/datasets/IEMOCAP_full_release"
+export IEMOCAP_DIR="$HOME/rds/hpc-work/datasets/IEMOCAP"          # 那堆扁平 wav 所在文件夹
+export IEMOCAP_LABEL="$HOME/rds/hpc-work/datasets/IEMOCAP/emo_name_trans.txt"  # 标签文件
 export ADRESS_DIR="$HOME/rds/hpc-work/datasets/ADReSS-IS2020-data"
 
 mkdir -p "$HF_HOME" "$DATA_ROOT" "$PROJ/logs" "$PROJ/ckpt" "$PROJ/runs"
