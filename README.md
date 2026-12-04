@@ -81,3 +81,14 @@ scripts/04_collect_and_plot.py     result table and lambda plot
 scripts/model_merge.py             merged linear layers and classifier
 slurm/                             job scripts
 ```
+
+
+## You may kindly cite
+```
+@article{li2026dual,
+  title={Dual Task Vector Merging: Leveraging Emotion and ASR Knowledge for Low-Resource Alzheimer's Disease Detection},
+  author={Li, Yuan-Chao and Liu, Yin-Long and He, Liu and Liu, Sizhe and Deng, Ji-Xuan and Zhang, Yin and Ling, Zhen-Hua and Yuan, Jiahong},
+  journal={arXiv preprint arXiv:2610.24870},
+  year={2026}
+}
+```
